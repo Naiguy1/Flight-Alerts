@@ -38,7 +38,11 @@ class ConfigurationTests(unittest.TestCase):
         cfg = load_config(str(Path(__file__).resolve().parents[1] / "config.yaml"))
         self.assertEqual(cfg["filters"]["recipient_emails"], [])
         self.assertEqual(cfg["scanner"]["currency"], "USD")
-        self.assertEqual(len(cfg["monitored_destinations"]), 27)
+        destinations = {item["code"]: item for item in cfg["monitored_destinations"]}
+        self.assertEqual(len(destinations), 32)
+        self.assertTrue({"CUN", "CZM", "LAP", "LTO", "ZIH", "HUX"} <= destinations.keys())
+        self.assertTrue(all(destinations[code]["country_code"] == "MX" for code in
+                            ("CUN", "CZM", "LAP", "LTO", "ZIH", "HUX")))
 
     def test_normalization_never_mutates_callers_configuration(self):
         source = {"scanner": {"origins": ["slc", "SLC"]}, "filters": {"excluded_country_codes": []}}
