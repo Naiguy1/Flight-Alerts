@@ -66,6 +66,36 @@ monitored_destinations:
   baseline_avg_usd:
     SLC: 490
     LAS: 420
+- code: CZM
+  city: Cozumel
+  country_code: MX
+  baseline_avg_usd:
+    SLC: 570
+    LAS: 500
+- code: LAP
+  city: La Paz
+  country_code: MX
+  baseline_avg_usd:
+    SLC: 530
+    LAS: 460
+- code: LTO
+  city: Loreto
+  country_code: MX
+  baseline_avg_usd:
+    SLC: 650
+    LAS: 580
+- code: ZIH
+  city: Ixtapa / Zihuatanejo
+  country_code: MX
+  baseline_avg_usd:
+    SLC: 570
+    LAS: 500
+- code: HUX
+  city: Huatulco
+  country_code: MX
+  baseline_avg_usd:
+    SLC: 700
+    LAS: 650
 - code: GDL
   city: Guadalajara
   country_code: MX
