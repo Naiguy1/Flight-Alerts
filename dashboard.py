@@ -20,6 +20,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from starlette.concurrency import run_in_threadpool
 
+from settings import airport_code, scan_destinations, trip_dates
 from web.presentation import money, observed_time, percentage, travel_date
 from web.security import CSRFSigner, LoginLimiter, canonical_https_origin, valid_password_hash, verify_password
 
@@ -214,6 +215,17 @@ def _edit_config(request: Request, version: int, mutation) -> None:
         raise HTTPException(409, "Settings changed; reload this page before saving") from None
 
 
+def _trip(destination: str, outbound_date: str, return_date: str) -> tuple[str, str, str]:
+    try:
+        code = airport_code(destination)
+        outbound, inbound = trip_dates(outbound_date, return_date)
+        if outbound < datetime.now(timezone.utc).date().isoformat():
+            raise ValueError("Departure date must be today or later")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return code, outbound, inbound
+
+
 def _set_csrf(response: Response, name: str, token: str) -> None:
     response.set_cookie(name, token, max_age=3600, secure=True, httponly=True, samesite="strict", path="/")
 
@@ -306,6 +318,7 @@ def create_app(runtime=None, database=None) -> FastAPI:
             active_tab="deals" if request.url.path == "/" else "admin",
             cfg=cfg, config_version=version, csrf_token=token, snapshot=snapshot,
             recipients=request.app.state.db.list_recipients(), watches=request.app.state.db.list_watched_flights(),
+            trip_destinations=scan_destinations(cfg), today=datetime.now(timezone.utc).date().isoformat(),
             notice=messages.get(notice, ""),
         ))
         _set_csrf(response, "admin_csrf", token)
@@ -315,6 +328,33 @@ def create_app(runtime=None, database=None) -> FastAPI:
     def scan(request: Request):
         job_id = request.app.state.db.enqueue_scan(cooldown_seconds=300)
         return _redirect("queued" if job_id is not None else "busy")
+
+    @admin.post("/scan/trip", dependencies=[Depends(_admin_csrf)])
+    def scan_trip(request: Request, destination: str = Form(...), outbound_date: str = Form(...),
+                  return_date: str = Form(...)):
+        trip = _trip(destination, outbound_date, return_date)
+        if trip[0] not in scan_destinations(_config(request)):
+            raise HTTPException(422, "Choose a monitored airport allowed by your filters")
+        job_id = request.app.state.db.enqueue_scan(cooldown_seconds=300, trip=trip)
+        return _redirect("queued" if job_id is not None else "busy")
+
+    @admin.post("/trips/save", dependencies=[Depends(_admin_csrf)])
+    def save_trip(request: Request, config_version: int = Form(...), destination: str = Form(...),
+                  outbound_date: str = Form(...), return_date: str = Form(...)):
+        code, outbound, inbound = _trip(destination, outbound_date, return_date)
+
+        def mutate(cfg):
+            if code not in scan_destinations(cfg):
+                raise HTTPException(422, "Choose a monitored airport allowed by your filters")
+            cfg.setdefault("trip_watches", {})[code] = {"outbound_date": outbound, "return_date": inbound}
+
+        _edit_config(request, config_version, mutate)
+        return _redirect("saved")
+
+    @admin.post("/trips/remove", dependencies=[Depends(_admin_csrf)])
+    def remove_trip(request: Request, config_version: int = Form(...), destination: str = Form(...)):
+        _edit_config(request, config_version, lambda cfg: cfg.get("trip_watches", {}).pop(destination, None))
+        return _redirect("removed")
 
     @admin.post("/emails/add", dependencies=[Depends(_admin_csrf)])
     def invite(request: Request, email: str = Form(...)):
@@ -421,6 +461,7 @@ def create_app(runtime=None, database=None) -> FastAPI:
         def mutate(cfg):
             cfg["monitored_destinations"] = [d for d in cfg["monitored_destinations"] if d["code"] != clean_code]
             cfg["filters"]["allowed_domestic_airports"] = [a for a in cfg["filters"].get("allowed_domestic_airports", []) if a != clean_code]
+            cfg.get("trip_watches", {}).pop(clean_code, None)
         _edit_config(request, config_version, mutate)
         return _redirect("removed")
 

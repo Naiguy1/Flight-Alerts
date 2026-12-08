@@ -111,6 +111,58 @@ class ScannerTests(DatabaseFixture):
         expected_returns = [(outbound_dt + timedelta(days=d)).isoformat() for d in [4, 7, 9]]
         self.assertEqual(return_dates, expected_returns)
 
+    def cancun_watch(self, *, offsets=(145,), outbound="2027-05-26"):
+        cfg = configuration(offsets=offsets)
+        cfg["scanner"]["search_window"]["sample_trip_durations_days"] = [5]
+        cfg["monitored_destinations"].append(
+            {"code": "CUN", "city": "Cancun", "country_code": "MX", "baseline_avg_usd": {"SLC": 490}}
+        )
+        cfg["trip_watches"] = {"CUN": {"outbound_date": outbound, "return_date": "2027-05-31"}}
+        self.db.save_config(cfg, self.db.get_config_version())
+
+    @patch("services.scanner.datetime")
+    def test_regular_scan_prioritizes_and_deduplicates_exact_cancun_watch(self, clock):
+        clock.now.return_value = datetime(2027, 1, 1, tzinfo=timezone.utc)
+        self.cancun_watch()
+        self.db.enqueue_scan(0, scheduled=True)
+        job = self.db.claim_scan()
+        provider = Provider()
+        provider.fetch_offers = Mock(wraps=provider.fetch_offers)
+        result = self.service(provider).run(job=job)
+        self.assertTrue(result.success)
+        queries = [call.kwargs for call in provider.fetch_offers.call_args_list]
+        self.assertEqual([query["destination"] for query in queries], ["CUN", "LHR"])
+        self.assertEqual((queries[0]["outbound_date"], queries[0]["return_date"]), ("2027-05-26", "2027-05-31"))
+
+        clock.now.return_value = datetime(2027, 5, 27, tzinfo=timezone.utc)
+        provider.fetch_offers.reset_mock()
+        self.assertTrue(self.service(provider).run(dry_run=True).success)
+        self.assertTrue(all(call.kwargs["outbound_date"] > "2027-05-27"
+                            for call in provider.fetch_offers.call_args_list))
+
+    @patch("services.scanner.datetime")
+    def test_manual_trip_scan_keeps_queued_dates_when_watch_changes(self, clock):
+        clock.now.return_value = datetime(2027, 1, 1, tzinfo=timezone.utc)
+        self.cancun_watch()
+        identifier = self.db.enqueue_scan(0, trip=("CUN", "2027-05-26", "2027-05-31"))
+        self.cancun_watch(outbound="2027-05-27")
+        job = self.db.claim_scan()
+        provider = Provider(price=350)
+        provider.fetch_offers = Mock(wraps=provider.fetch_offers)
+        result = self.service(provider).run(job=job)
+        self.assertTrue(result.success)
+        provider.fetch_offers.assert_called_once_with(
+            origin="SLC", destination="CUN", destination_city="Cancun", country_code="MX",
+            outbound_date="2027-05-26", return_date="2027-05-31",
+        )
+        self.assertEqual(result.alerts_reserved, 0)
+        history = self.db.dashboard_snapshot(["CUN"])["jobs"][0]
+        self.assertEqual((history["id"], history["trip_destination"], history["trip_best_price"]),
+                         (identifier, "CUN", 350))
+        self.assertTrue(self.db.finish_scan(identifier, job["lease_token"], True))
+        self.assertIsNone(self.db.enqueue_scan())
+        self.assertIsNotNone(self.db.enqueue_scan(3600, scheduled=True))
+
     def test_dry_run_does_not_change_history_alerts_or_deliveries(self):
         self.verified()
         result = self.service(Provider()).run(dry_run=True)

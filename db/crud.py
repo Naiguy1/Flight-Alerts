@@ -841,14 +841,23 @@ class DatabaseManager:
                                            "WHERE id=? AND status='sending' AND lease_token=? AND lease_expires_at>?",
                                            (_error(reason), delivery_id, lease_token, _iso())).rowcount)
 
-    def enqueue_scan(self, cooldown_seconds: int = 300) -> int | None:
+    def enqueue_scan(self, cooldown_seconds: int = 300, *, trip: tuple[str, str, str] | None = None,
+                     scheduled: bool = False) -> int | None:
         with self._write() as connection:
             if connection.execute("SELECT 1 FROM scan_jobs WHERE status IN ('pending','running') LIMIT 1").fetchone():
                 return None
-            latest = connection.execute("SELECT MAX(created_at) FROM scan_jobs").fetchone()[0]
+            # A focused scan consumes the shared worker slot, but does not
+            # restart the interval between regular scans.
+            latest = connection.execute(
+                "SELECT MAX(created_at) FROM scan_jobs WHERE trip_destination IS NULL OR ?",
+                (not scheduled,),
+            ).fetchone()[0]
             if latest and latest > _iso(_now() - timedelta(seconds=max(0, int(cooldown_seconds)))):
                 return None
-            return connection.execute("INSERT INTO scan_jobs(status,created_at) VALUES('pending',?)", (_iso(),)).lastrowid
+            return connection.execute(
+                "INSERT INTO scan_jobs(status,created_at,trip_destination,trip_outbound_date,trip_return_date) "
+                "VALUES('pending',?,?,?,?)", (_iso(), *(trip or (None, None, None))),
+            ).lastrowid
 
     def claim_scan(self, lease_seconds: int = 7200) -> dict | None:
         now = _iso()
@@ -992,8 +1001,13 @@ class DatabaseManager:
                 stats = [dict(row) for row in connection.execute(
                     history + "SELECT * FROM route_averages ORDER BY origin,destination LIMIT 100",
                     parameters)]
-            jobs = [dict(row) for row in connection.execute("SELECT id,status,created_at,started_at,finished_at,heartbeat_at,last_error,attempts "
-                                                          "FROM scan_jobs ORDER BY id DESC LIMIT 20")]
+            jobs = [dict(row) for row in connection.execute(
+                "SELECT j.id,j.status,j.created_at,j.started_at,j.finished_at,j.heartbeat_at,j.last_error,j.attempts,"
+                "j.trip_destination,j.trip_outbound_date,j.trip_return_date,"
+                "(SELECT MIN(c.price_usd) FROM scan_batches b JOIN scan_candidates c ON c.batch_id=b.id "
+                "WHERE j.trip_destination IS NOT NULL AND b.scan_job_id=j.id AND b.finalized_at IS NOT NULL) AS trip_best_price "
+                "FROM scan_jobs j ORDER BY j.id DESC LIMIT 20"
+            )]
             deliveries = [dict(row) for row in connection.execute("SELECT d.id,d.recipient_id,r.email,d.kind,d.status,d.attempts,"
                 "d.created_at,d.next_attempt_at,d.sent_at,d.last_error FROM deliveries d JOIN recipients r ON r.id=d.recipient_id "
                 "ORDER BY d.id DESC LIMIT 50")]

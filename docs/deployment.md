@@ -119,6 +119,10 @@ docker compose up -d
 
 ## Upgrade and rollback
 
+Schema 7 adds optional trip dates and a destination to queued scan jobs.
+Existing jobs, settings and subscriber records are preserved. Run the migration
+before starting the updated dashboard and worker.
+
 1. Record the deployed Git SHA and image ID/digest. Complete CI and inspect package/image scan results.
 2. Back up the live database using the SQLite backup command and verify the backup. Stop worker/web before an offline restore or schema rollback.
 3. Build the new image, run the migration service once, then start worker/web/proxy.

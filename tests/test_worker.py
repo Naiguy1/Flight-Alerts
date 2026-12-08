@@ -184,7 +184,7 @@ class WorkerTests(unittest.TestCase):
         with patch.object(self.db, "enqueue_scan", wraps=self.db.enqueue_scan) as enqueue:
             now[0] += 31
             self.worker.tick()
-            enqueue.assert_called_once_with(cooldown_seconds=3600)
+            enqueue.assert_called_once_with(cooldown_seconds=3600, scheduled=True)
 
 
 class CLITests(unittest.TestCase):
