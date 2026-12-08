@@ -1,6 +1,10 @@
 {% macro form_fields(versioned=false) -%}
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">{% if versioned %}<input type="hidden" name="config_version" value="{{ config_version }}">{% endif %}
 {%- endmacro %}
+{% macro trip_dates(watch) -%}
+<label>Departure<input type="date" name="outbound_date" value="{{ watch.get('outbound_date','') }}" min="{{ today }}" required></label>
+<label>Return<input type="date" name="return_date" value="{{ watch.get('return_date','') }}" min="{{ today }}" required></label>
+{%- endmacro %}
 <!doctype html>
 <html lang="en">
 {% set is_admin = active_tab == 'admin' %}
@@ -30,6 +34,36 @@
 </section>
 {% else %}
 <section id="scans" aria-labelledby="scans-heading"><div class="section-heading"><div><p class="eyebrow">Administration</p><h2 id="scans-heading">Scans and configuration</h2><p>Manage monitoring, delivery settings, and scan activity.</p></div><form action="/scan" method="post">{{ form_fields() }}<button type="submit">Queue a scan</button></form></div></section>
+<section id="trip-watches">
+<h2>Trip fare watches</h2>
+<p>Enter exact round trip dates. Save the trip to check it on every regular scan, or queue a scan for just those dates.</p>
+{% if trip_destinations %}
+<form action="/trips/save" method="post">
+{{ form_fields(true) }}
+<label>Destination<select name="destination" required><option value="">Choose an airport</option>
+{% for code, destination in trip_destinations|dictsort %}<option value="{{ code }}">{{ code }} · {{ destination.city }}</option>{% endfor %}
+</select></label>
+{{ trip_dates({}) }}
+<button type="submit">Save trip watch</button>
+<button type="submit" formaction="/scan/trip">Queue trip scan</button>
+</form>
+{% else %}<p>Add a destination under <a href="#airports">Monitored airports</a> to watch a trip.</p>{% endif %}
+{% for code, watch in cfg.get('trip_watches', {})|dictsort %}
+<h3>{{ code }}{% if watch.outbound_date < today %} · Departed{% endif %}</h3>
+{% if code in trip_destinations %}
+<form action="/trips/save" method="post">
+{{ form_fields(true) }}<input type="hidden" name="destination" value="{{ code }}">
+{{ trip_dates(watch) }}
+<button type="submit">Update dates</button>
+<button type="submit" formaction="/scan/trip">Queue trip scan</button>
+</form>
+{% else %}<p>{{ watch.outbound_date|travel_date }} – {{ watch.return_date|travel_date }} · Excluded by current scan settings</p>{% endif %}
+<form action="/trips/remove" method="post">
+{{ form_fields(true) }}<input type="hidden" name="destination" value="{{ code }}">
+<button type="submit" class="danger" aria-label="Remove trip watch for {{ code }}">Remove watch</button>
+</form>
+{% endfor %}
+</section>
 <section id="observations"><h2>Alerts and route observations</h2>
 <h3>Latest reserved alerts</h3><p class="muted">A reserved alert is not proof that every recipient received it. Delivery outcomes appear in the history below.</p>
 <div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable data table"><table><thead><tr><th>Created (UTC)</th><th>Route</th><th>Fare</th><th>Discount</th><th>Baseline source</th></tr></thead><tbody>{% for alert in snapshot.get('alerts',[]) %}<tr><td>{{ alert.get('created_at',alert.get('sent_at',''))|observed_time }}</td><td>{{ alert.origin }} → {{ alert.destination }}</td><td>{{ alert.get('alerted_price_usd')|money }}</td><td><span class="discount">{{ alert.get('discount_percent')|percentage }}</span></td><td>{{ alert.get('baseline_source','') }}</td></tr>{% else %}<tr><td colspan="5">No reserved alerts.</td></tr>{% endfor %}</tbody></table></div>
@@ -69,7 +103,16 @@
 <form action="/watches/add" method="post">{{ form_fields() }}<label>Flight IATA (for example DL123)<input name="flight_iata" maxlength="7" required></label><label>Departure date<input type="date" name="flight_date" required></label><button type="submit">Watch flight</button></form>
 <div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable data table"><table><thead><tr><th>Flight / date</th><th>Last status</th><th>Action</th></tr></thead><tbody>{% for watch in watches %}{% set flight_status = watch.get('status') or {} %}<tr><td>{{ watch.flight_iata }} · {{ watch.flight_date }}</td><td>{{ flight_status.get('status','Awaiting observation') }}<br>Delay: {{ flight_status.get('delay_minutes') if flight_status.get('delay_minutes') is not none else 'Unknown' }}{% if flight_status.get('delay_minutes') is not none %} minutes{% endif %}<br>Departure gate: {{ flight_status.get('departure_gate') or 'Unknown' }} · Arrival gate: {{ flight_status.get('arrival_gate') or 'Unknown' }}</td><td><form action="/watches/remove" method="post">{{ form_fields() }}<input type="hidden" name="watch_id" value="{{ watch.id }}"><button type="submit" class="danger">Stop watching</button></form></td></tr>{% else %}<tr><td colspan="3">No watched flights.</td></tr>{% endfor %}</tbody></table></div></section>
 <section id="providers"><h2>Provider health</h2><div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable data table"><table><thead><tr><th>Provider</th><th>Last result</th><th>Calls / failures</th><th>Latency (ms)</th><th>Last success (UTC)</th></tr></thead><tbody>{% for provider in snapshot.get('providers',[]) %}<tr><td>{{ provider.get('provider','') }}</td><td>{{ provider.get('last_error') or ('Healthy' if provider.get('last_success_at') else 'No successful result') }}</td><td>{{ provider.get('calls',0) }} / {{ provider.get('failures',0) }}</td><td>{{ provider.get('latency_ms','') }}</td><td>{{ provider.get('last_success_at')|observed_time }}</td></tr>{% else %}<tr><td colspan="5">No provider results recorded.</td></tr>{% endfor %}</tbody></table></div></section>
-<section id="history"><h2>Scan jobs and delivery history</h2><h3>Scan jobs</h3><div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable data table"><table><thead><tr><th>Job</th><th>State</th><th>Created (UTC)</th><th>Last heartbeat (UTC)</th><th>Safe error category</th></tr></thead><tbody>{% for job in snapshot.get('jobs',[]) %}<tr><td>{{ job.id }}</td><td>{{ job.get('status',job.get('state','')) }}</td><td>{{ job.get('created_at','')|observed_time }}</td><td>{{ job.get('heartbeat_at')|observed_time if job.get('heartbeat_at') else 'Not started' }}</td><td>{{ job.get('last_error','') }}</td></tr>{% else %}<tr><td colspan="5">No scan jobs.</td></tr>{% endfor %}</tbody></table></div>
+<section id="history"><h2>Scan jobs and delivery history</h2><h3>Scan jobs</h3>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable scan jobs">
+<table><thead><tr><th>Job</th><th>Trip / best observed fare</th><th>State</th><th>Created (UTC)</th><th>Last heartbeat (UTC)</th><th>Safe error category</th></tr></thead>
+<tbody>{% for job in snapshot.get('jobs',[]) %}<tr>
+<td>{{ job.id }}</td>
+<td>{% if job.trip_destination %}{{ job.trip_destination }} · {{ job.trip_outbound_date|travel_date }} – {{ job.trip_return_date|travel_date }}{% if job.trip_best_price is not none %}<br>{{ job.trip_best_price|money }}{% endif %}{% else %}Regular scan{% endif %}</td>
+<td>{{ job.get('status',job.get('state','')) }}</td><td>{{ job.get('created_at','')|observed_time }}</td>
+<td>{{ job.get('heartbeat_at')|observed_time if job.get('heartbeat_at') else 'Not started' }}</td>
+<td>{{ job.get('last_error','') }}</td>
+</tr>{% else %}<tr><td colspan="6">No scan jobs.</td></tr>{% endfor %}</tbody></table></div>
 <h3>Per-recipient deliveries</h3><div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable data table"><table><thead><tr><th>Delivery</th><th>Kind</th><th>Recipient</th><th>State / attempts</th><th>Safe error category</th></tr></thead><tbody>{% for delivery in snapshot.get('deliveries',[]) %}<tr><td>{{ delivery.id }}</td><td>{{ delivery.kind }}</td><td>{{ delivery.get('email',delivery.get('recipient_id','')) }}</td><td>{{ delivery.get('status',delivery.get('state','')) }} · {{ delivery.get('attempts',0) }}</td><td>{{ delivery.get('last_error','') }}</td></tr>{% else %}<tr><td colspan="5">No delivery attempts.</td></tr>{% endfor %}</tbody></table></div>
 <p class="muted">SMTP uses at least once delivery. A timeout after mail acceptance may produce a duplicate on retry. The worker records outcomes and applies bounded retries.</p></section>
 {% endif %}

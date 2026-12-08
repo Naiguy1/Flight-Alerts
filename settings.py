@@ -41,6 +41,31 @@ def airport_code(value) -> str:
     return result
 
 
+def trip_dates(outbound_date: str, return_date: str) -> tuple[str, str]:
+    dates = tuple(str(value) for value in (outbound_date, return_date))
+    try:
+        outbound, inbound = (date.fromisoformat(value) for value in dates)
+    except ValueError:
+        raise ValueError("Enter a valid departure and return date") from None
+    if (outbound.isoformat(), inbound.isoformat()) != dates:
+        raise ValueError("Enter dates in YYYY-MM-DD format")
+    if inbound <= outbound:
+        raise ValueError("Return date must be after departure")
+    return dates
+
+
+def scan_destinations(config: dict) -> dict[str, dict]:
+    filters = config["filters"]
+    blocked = {term.lower() for term in filters["blocked_destinations"]}
+    return {
+        item["code"]: item for item in config["monitored_destinations"]
+        if item["code"].lower() not in blocked and item["city"].lower() not in blocked
+        and (item["country_code"] not in filters["excluded_country_codes"]
+             or (item["country_code"] == "US" and item["code"] in filters["allowed_domestic_airports"]))
+        and any(origin != item["code"] for origin in config["scanner"]["origins"])
+    }
+
+
 def validate_config(value: dict) -> dict:
     """Return a normalized copy; reject invalid data before any state is changed."""
     if not isinstance(value, dict):
@@ -194,6 +219,16 @@ def validate_config(value: dict) -> dict:
             filters["allowed_domestic_airports"].append(code)
     if len(filters["allowed_domestic_airports"]) > 200:
         raise ValueError("At most 200 domestic airports may be allowed, including monitored airports")
+    watches = cfg.get("trip_watches", {})
+    if not isinstance(watches, dict) or len(watches) > len(seen):
+        raise ValueError("Trip watches must be keyed by monitored airport")
+    cfg["trip_watches"] = {}
+    for airport, watch in watches.items():
+        code = airport_code(airport)
+        if code not in seen or code in cfg["trip_watches"] or not isinstance(watch, dict):
+            raise ValueError("Trip watches require a unique monitored airport")
+        outbound, inbound = trip_dates(watch.get("outbound_date"), watch.get("return_date"))
+        cfg["trip_watches"][code] = {"outbound_date": outbound, "return_date": inbound}
     return cfg
 
 

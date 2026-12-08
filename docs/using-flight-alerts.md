@@ -130,6 +130,23 @@ sufficient historical observations, or your configured reference. Read the
 **Baseline source** shown with the alert before interpreting the percentage.
 Search fares are not reservations, and booking details or prices may change.
 
+### Watch fares for a specific trip
+
+In **Admin → Trip fare watches**, choose a monitored airport and enter the
+exact departure and return dates. For Cancun, choose **CUN** and enter
+**May 26, 2027** as departure and **May 31, 2027** as return. If CUN is missing
+from your installation, add it under **Monitored airports** with country code **MX**.
+
+- **Save trip watch** checks that round trip from your configured origins at
+  the start of each regular scan. Each airport can have one saved trip.
+  Use **Update dates** to change it or **Remove watch** to stop checking it.
+- **Queue trip scan** runs a one-time search for the airport and dates in the
+  form. You can change the dates before clicking to try a different itinerary.
+  Find the trip, job status and lowest observed fare under **Scan jobs**.
+
+Scans stop checking saved watches after the departure date passes. Both
+options use your existing providers, limits and fare alert rules.
+
 ## Send a controlled test
 
 **Send invitation** tests the configured mail connection with your chosen address.

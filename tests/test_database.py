@@ -149,6 +149,25 @@ class MigrationAndStorageTests(DatabaseCase):
         with self.assertRaises(RuntimeError):
             self.db.health()
 
+    def test_trip_scan_migration_keeps_existing_pending_scan(self):
+        identifier = self.db.enqueue_scan()
+        for statement in (
+            "ALTER TABLE scan_jobs DROP COLUMN trip_destination",
+            "ALTER TABLE scan_jobs DROP COLUMN trip_outbound_date",
+            "ALTER TABLE scan_jobs DROP COLUMN trip_return_date",
+            "DELETE FROM schema_migrations WHERE version=7",
+            "PRAGMA user_version=6",
+        ):
+            self.sql(statement)
+        upgraded = DatabaseManager(self.url)
+        try:
+            job = upgraded.claim_scan()
+            self.assertEqual(job["id"], identifier)
+            self.assertIsNone(job["trip_destination"])
+            self.assertEqual(upgraded.health()["schema_version"], 7)
+        finally:
+            upgraded.close()
+
     def test_non_sqlite_urls_and_query_components_rejected(self):
         for value in ("postgresql://example/db", "sqlite://", "sqlite:///", "sqlite:///data.db?mode=ro"):
             with self.subTest(value=value), self.assertRaises(ValueError):

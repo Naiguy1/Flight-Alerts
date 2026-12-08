@@ -16,9 +16,10 @@ ENV PATH="/opt/venv/bin:$PATH" \
     DATABASE_URL=sqlite:////app/data/flight_deals.db \
     CONFIG_PATH=/app/config.yaml \
     WORKER_HEARTBEAT_PATH=/app/data/worker-heartbeat.json
-# The Python runtime pulls Kerberos transitively through libnsl/libtirpc.
-# Require Alpine's security fix even if the pinned base predates that package.
+# Require fixes for vulnerable packages already shipped in the pinned base.
 RUN apk add --no-cache --upgrade ca-certificates tzdata 'krb5-libs>=1.22.3-r0' \
+    'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' 'ssl_client>=1.37.0-r32' \
+    'libssl3>=3.5.10-r0' 'libcrypto3>=3.5.10-r0' \
     && addgroup -S -g 10001 flight \
     && adduser -S -D -H -u 10001 -G flight flight \
     && mkdir -p /app/data \

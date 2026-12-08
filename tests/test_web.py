@@ -10,6 +10,7 @@ import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -218,6 +219,39 @@ class WebTests(unittest.TestCase):
         self.assertIn("notice=busy", response.headers["location"])
         jobs = self.db.dashboard_snapshot([]).get("jobs", [])
         self.assertEqual(len(jobs), 1)
+
+    def test_trip_watch_can_be_edited_and_queued_for_unsaved_dates(self):
+        airport = {"code": "CUN", "city": "Cancun", "country_code": "MX"}
+        self.assertEqual(self.post("/airports/add", airport | {"config_version": self.db.get_config_version()}).status_code, 303)
+        today = datetime.now(timezone.utc).date()
+        outbound = (today + timedelta(days=60)).isoformat()
+        inbound = (today + timedelta(days=65)).isoformat()
+        trip = {"destination": "CUN", "outbound_date": outbound, "return_date": inbound}
+        version = self.db.get_config_version()
+        self.assertEqual(self.post("/trips/save", trip | {"config_version": version}).status_code, 303)
+        admin = self.client.get("/admin", auth=self.auth)
+        self.assertIn(f'value="{outbound}"', admin.text)
+        self.assertIn('formaction="/scan/trip"', admin.text)
+        self.assertEqual(self.post("/trips/save", trip | {"config_version": version}).status_code, 409)
+        self.assertEqual(self.post("/scan/trip", trip | {"return_date": outbound}).status_code, 422)
+        self.assertEqual(self.post("/scan/trip", trip | {"destination": "LHR"}).status_code, 422)
+        self.assertEqual(self.post("/scan/trip", trip | {"outbound_date": (today - timedelta(days=1)).isoformat()}).status_code, 422)
+
+        extra_day = (today + timedelta(days=66)).isoformat()
+        response = self.post("/scan/trip", trip | {"return_date": extra_day})
+        self.assertEqual(response.headers["location"], "/admin?notice=queued")
+        self.assertEqual(self.post("/scan/trip", trip).headers["location"], "/admin?notice=busy")
+        job = self.db.claim_scan()
+        self.assertEqual((job["trip_destination"], job["trip_outbound_date"], job["trip_return_date"]),
+                         ("CUN", outbound, extra_day))
+        self.assertEqual(self.db.get_config({})["trip_watches"]["CUN"]["return_date"], inbound)
+
+        response = self.post("/trips/save", trip | {"return_date": extra_day, "config_version": self.db.get_config_version()})
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(self.db.get_config({})["trip_watches"]["CUN"]["return_date"], extra_day)
+        response = self.post("/trips/remove", {"destination": "CUN", "config_version": self.db.get_config_version()})
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(self.db.get_config({})["trip_watches"], {})
 
     def test_deals_and_admin_navigation_show_separate_content(self):
         deals = self.client.get("/", auth=self.auth)

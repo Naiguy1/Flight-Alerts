@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 from analyzer.evaluator import DealEvaluator
 from services.budgets import ProviderBudgets
-from settings import validate_config
+from settings import scan_destinations, validate_config
 
 logger = logging.getLogger(__name__)
 _PERMANENT_FOR_SCAN = {"budget_exhausted", "rate_limited", "authentication_failed", "permission_denied",
@@ -36,6 +36,16 @@ def departure_offsets(window: dict, phase: int) -> list[int]:
     edges.append(window["max_days_ahead"] + 1)
     return [start + (sample - start + phase) % (end - start)
             for sample, start, end in zip(samples, edges, edges[1:])]
+
+
+def _rotate(queries: list[dict], phase: int) -> list[dict]:
+    if not queries:
+        return queries
+    stride = 97
+    while math.gcd(stride, len(queries)) != 1:
+        stride += 1
+    rotation = phase * stride % len(queries)
+    return queries[rotation:] + queries[:rotation]
 
 
 def evaluator_for(db, config: dict, *, batch: dict | None = None) -> DealEvaluator:
@@ -143,7 +153,7 @@ class ScanService:
 
     def run(self, *, job: dict | None = None, dry_run: bool = False) -> ScanResult:
         config = validate_config(self.db.get_config(self.default_config))
-        scanner, filters = config["scanner"], config["filters"]
+        scanner = config["scanner"]
         result = ScanResult()
         today = datetime.now(timezone.utc).date()
         deadline = self.clock() + scanner["scan_deadline_seconds"]
@@ -153,41 +163,48 @@ class ScanService:
         guard = threading.Lock()
         blocked_providers = set()
         quota_providers = set()
-        blocked = {term.lower() for term in filters["blocked_destinations"]}
         query_evaluator = evaluator_for(self.db, config)
-        durations = scanner["search_window"].get(
-            "sample_trip_durations_days",
-            scanner["search_window"].get("trip_durations_days", [scanner["search_window"].get("trip_duration_days", 7)])
-        )
-        if isinstance(durations, int):
-            durations = [durations]
+        window = scanner["search_window"]
+        durations = window["sample_trip_durations_days"]
         phase = job["id"] - 1 if job else today.toordinal()
-        offsets = departure_offsets(scanner["search_window"], phase)
-        queries = []
+        offsets = departure_offsets(window, phase)
+        target = (job or {}).get("trip_destination")
+        destinations = scan_destinations(config)
+        watches = config["trip_watches"]
+        if target:
+            destinations = {target: destinations[target]} if target in destinations else {}
+            watches = {target: {"outbound_date": job["trip_outbound_date"], "return_date": job["trip_return_date"]}}
+        watched_queries, regular_queries = [], []
         for origin in scanner["origins"]:
-            for destination in config["monitored_destinations"]:
-                if destination["code"] == origin or destination["code"].lower() in blocked or destination["city"].lower() in blocked:
+            for code, destination in destinations.items():
+                if code == origin:
                     continue
-                if destination["country_code"] in filters["excluded_country_codes"] and not (
-                        destination["country_code"] == "US"
-                        and destination["code"] in filters["allowed_domestic_airports"]):
+                route = dict(origin=origin, destination=code, destination_city=destination["city"],
+                             country_code=destination["country_code"])
+                watch = watches.get(code)
+                if watch and watch["outbound_date"] >= today.isoformat():
+                    watched_queries.append(dict(route, **watch))
+                if target:
                     continue
                 for offset in offsets:
                     outbound = today + timedelta(days=offset)
                     for duration in durations:
-                        queries.append(dict(origin=origin, destination=destination["code"],
-                                            destination_city=destination["city"], country_code=destination["country_code"],
-                                            outbound_date=outbound.isoformat(),
-                                            return_date=(outbound + timedelta(days=duration)).isoformat()))
+                        dates = dict(outbound_date=outbound.isoformat(),
+                                     return_date=(outbound + timedelta(days=duration)).isoformat())
+                        if dates != watch:
+                            regular_queries.append(dict(route, **dates))
+        # Check watched trips first while rotating coverage within each group.
+        rotation_phase = phase if job else 0
+        queries = _rotate(watched_queries, rotation_phase) + _rotate(regular_queries, rotation_phase)
         result.total_windows = len(queries)
-        if not queries:
-            return result
-        batch = None if dry_run else self.db.begin_scan_batch(job)
+        batch = None if dry_run or not (queries or target) else self.db.begin_scan_batch(job)
         if batch is not None and batch["finalized_at"]:
             return ScanResult(**json.loads(batch["result_json"]))
+        if not queries:
+            return result
         # Budgets are per provider, not one shared budget. Retries and delivery
         # rechecks also spend them, so this is a lower-bound planning warning.
-        daily_windows = math.ceil(24 / scanner["scan_interval_hours"]) * len(queries)
+        daily_windows = len(queries) if target else math.ceil(24 / scanner["scan_interval_hours"]) * len(queries)
         capacity = min(scanner["provider_daily_budget"],
                        scanner["scan_deadline_seconds"] * scanner["provider_requests_per_minute"] / 60)
         if len(queries) > capacity or daily_windows > scanner["provider_daily_budget"]:
@@ -195,14 +212,6 @@ class ScanService:
                            "offers": len(queries)})
         if self.runtime.enable_scraper and not (self.runtime.serpapi_api_key or self.runtime.kiwi_api_key):
             logger.warning("scraper_has_no_api_fallback", extra={"category": "provider_redundancy_missing"})
-        # Rotate coverage between persisted scan jobs when a daily cap prevents
-        # a whole scan. A route at the end cannot be permanently starved.
-        stride = 97
-        while math.gcd(stride, len(queries)) != 1:
-            stride += 1
-        rotation = ((job or {}).get("id", 1) - 1) * stride % len(queries)
-        queries = queries[rotation:] + queries[:rotation]
-
         def should_stop():
             return stopped.is_set() or self.stop_event.is_set() or self.clock() >= deadline
 

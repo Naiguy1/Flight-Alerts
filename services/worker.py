@@ -126,7 +126,7 @@ class Worker:
         self._scan_future = self._collect(self._scan_future, "background_scan_failed")
         self._status_future = self._collect(self._status_future, "background_status_failed")
         if now >= self._next_schedule:
-            self.db.enqueue_scan(cooldown_seconds=int(cfg["scanner"]["scan_interval_hours"] * 3600))
+            self.db.enqueue_scan(cooldown_seconds=int(cfg["scanner"]["scan_interval_hours"] * 3600), scheduled=True)
             self._next_schedule = now + 30
         if self._scan_future is None:
             job = self.db.claim_scan(lease_seconds=cfg["scanner"]["scan_deadline_seconds"] + 300)

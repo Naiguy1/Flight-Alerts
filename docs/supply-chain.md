@@ -33,6 +33,13 @@ lists this version as fixing the reported vulnerabilities. The build must fail
 if that fixed package cannot be installed. Image vulnerability gates and scanner
 findings remain enabled; the rebuilt image must pass CI before release.
 
+The 2026-12-07 Image gate flagged BusyBox in both pinned runtime images
+and OpenSSL in the Python runtime. The runtime builds now require Alpine
+3.24's BusyBox, shell and SSL client packages at `1.37.0-r32` or later.
+Both pinned bases contained the affected OpenSSL version, so both builds
+also require `libssl3` and `libcrypto3` at `3.5.10-r0` or later. The same
+Trivy gates check the resulting images.
+
 The first image scan rejected the earlier Python slim/stock Caddy images because
 of high-severity OS and Go dependency findings. Those images are no longer build
 inputs. `Dockerfile.proxy` rebuilds the fixed
