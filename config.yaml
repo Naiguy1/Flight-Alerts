@@ -222,6 +222,12 @@ monitored_destinations:
   baseline_avg_usd:
     SLC: 890
     LAS: 820
+- code: PUQ
+  city: Punta Arenas
+  country_code: CL
+  baseline_avg_usd:
+    SLC: 1630
+    LAS: 1390
 - code: SYD
   city: Sydney
   country_code: AU
