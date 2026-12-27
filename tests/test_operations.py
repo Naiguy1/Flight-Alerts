@@ -154,7 +154,7 @@ class SupplyChainTests(unittest.TestCase):
         proxy_image = (ROOT / "Dockerfile.proxy").read_text()
         self.assertIn("CGO_ENABLED=0", proxy_image)
         self.assertIn("COPY --from=builder /out/caddy /usr/bin/caddy", proxy_image)
-        self.assertIn("golang.org/x/net@v0.62.0", proxy_image)
+        self.assertIn("golang.org/x/net@v0.64.0", proxy_image)
         self.assertIn("github.com/go-jose/go-jose/v4@v4.1.9", proxy_image)
         self.assertIn("github.com/smallstep/certificates@6d5a251fbe010383c93ead1ab451a329986b80ca", proxy_image)
         self.assertIn("request delete", (ROOT / "docs/Caddyfile").read_text())
